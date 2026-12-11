@@ -51,27 +51,32 @@ class IndexService(BaseService):
         # 1. 根据传入的文档列表id获取文档数据
         documents = self.db.session.query(Document).filter(Document.id.in_(document_ids)).all()
 
-        # 2. 遍历文档，进行处理
+        # 2.执行循环遍历所有文档完成对每个文档的构建
         for document in documents:
-            # 3. 更新知识库文档表状态
-            self.update(
-                document,
-                status=DocumentStatus.PARSING,
-                processing_started_at=datetime.now(),
-            )
+            try:
+                # 3.更新当前状态为解析中，并记录开始处理的时间
+                self.update(document, status=DocumentStatus.PARSING, processing_started_at=datetime.now())
 
-            # 4. 将普通document文档转化为langchain能识别的document,
-            # 执行文档加载步骤，并更新文档的状态与时间
-            lc_documents, document = self._parsing(document)
+                # 4.执行文档加载步骤，并更新文档的状态与时间
+                lc_documents = self._parsing(document)
 
-            # 5.执行文档分割步骤，并更新文档状态与时间，涵盖了片段的信息
-            lc_segments = self._splitting(document, lc_documents)
+                # 5.执行文档分割步骤，并更新文档状态与时间，涵盖了片段的信息
+                lc_segments = self._splitting(document, lc_documents)
 
-            # 6. 构建索引
-            self._indexing(document, lc_segments)
+                # 6.执行文档索引构建，涵盖关键词提取、向量，并更新数据状态
+                self._indexing(document, lc_segments)
 
-            # 7.存储操作，涵盖文档状态更新，以及向量数据库的存储
-            self._completed(document, lc_segments)
+                # 7.存储操作，涵盖文档状态更新，以及向量数据库的存储
+                self._completed(document, lc_segments)
+
+            except Exception as e:
+                logging.exception(f"构建文档发生错误，错误信息：{str(e)}")
+                self.update(
+                    document,
+                    status=DocumentStatus.ERROR,
+                    error=str(e),
+                    stopped_at=datetime.now(),
+                )
 
     def _parsing(self, document: Document) -> tuple[list[LCDocument], Document]:
         """将普通document文档转化为langchain能识别的document"""
@@ -168,50 +173,6 @@ class IndexService(BaseService):
             token_count=sum([segment.token_count for segment in segments]), )
 
         return lc_segments
-
-    # def _indexing(self, document: Document, lc_segments: list[LCDocument]) -> None:
-    #     """根据传递的信息构建索引"""
-    #
-    #     # 1. 获取每个片段的关键词
-    #     for lc_segment in lc_segments:
-    #         keywords = self.jieba_service.extract_keywords(lc_segment.page_content, 10)
-    #
-    #         # 2. 更新文档分片表里面的关键词数组keywords
-    #         self.db.session.query(Segment).filter(
-    #             Segment.id == lc_segment.metadata["segment_id"]
-    #         ).update({
-    #             "keywords": keywords,
-    #             "status": SegmentStatus.INDEXING,
-    #             "indexing_completed_at": datetime.now(),
-    #         })
-    #
-    #         # 3. 获取关键词表
-    #         keyword_table_record = (self.keyword_table_service.
-    #                                 get_keyword_table_from_dataset_id(document.dataset_id))
-    #
-    #         keyword_table_record = self.db.session.merge(keyword_table_record)
-    #
-    #         keyword_table = {
-    #             field: set(value) for field, value in keyword_table_record.keyword_table.items()
-    #         }
-    #
-    #         # 4.循环将新关键词添加到关键词表中
-    #         for keyword in keywords:
-    #             if keyword not in keyword_table:
-    #                 keyword_table[keyword] = set()
-    #             keyword_table[keyword].add(lc_segment.metadata["segment_id"])
-    #
-    #         # 5. 更新关键词表
-    #         self.update(
-    #             keyword_table_record,
-    #             keyword_table={field: list(value) for field, value in keyword_table.items()}
-    #         )
-    #
-    #     # 6.更新文档状态
-    #     self.update(
-    #         document,
-    #         indexing_completed_at=datetime.now(),
-    #     )
 
     def _indexing(self, document: Document, lc_segments: list[LCDocument]) -> None:
         """根据传递的信息构建索引（带完整日志追踪）"""
